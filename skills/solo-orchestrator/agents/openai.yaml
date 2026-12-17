@@ -1,0 +1,3 @@
+# Generated to mirror disable-model-invocation: true in SKILL.md for Codex / cross-client parity.
+policy:
+  allow_implicit_invocation: false

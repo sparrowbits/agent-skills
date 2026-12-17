@@ -8,9 +8,9 @@
 
 | 事项 | macOS / Linux（POSIX sh） | Windows（PowerShell / cmd） |
 | --- | --- | --- |
-| 用户目录与全局底座 | `$HOME/.hub/profile.md`；`~` 只在 Shell 里展开 | PowerShell `$HOME`、cmd `%USERPROFILE%`；原生命令通常不展开 `~` |
+| 用户目录与全局底座 | `$HOME/.orch/profile.md`；`~` 只在 Shell 里展开 | PowerShell `$HOME`、cmd `%USERPROFILE%`；原生命令通常不展开 `~` |
 | Git Bash / WSL 混用 | — | 以宿主进程可见的用户目录为准，避免出现两份 `profile.md` |
-| `.hub` 是否隐藏 | 点前缀在文件管理器与 `ls` 默认不显示 | 点前缀**不**隐藏，只是命名约定，不等于权限隔离 |
+| `.orch` 是否隐藏 | 点前缀在文件管理器与 `ls` 默认不显示 | 点前缀**不**隐藏，只是命名约定，不等于权限隔离 |
 | 软链 | `ln -s` 可直接建 | 需开发者模式或管理员权限；已安装的 Skill 是软链还是副本要实测 |
 | 列目录与体积 | `ls -la`、`find . -size +40k`、`wc -c` | `Get-ChildItem -Force`（不带 `-Force` 看不到隐藏项）、`Where-Object Length -gt 40KB`、`(Get-Item f).Length` |
 | 写含中文的文件 | UTF-8，无 BOM | Windows PowerShell 5.1 默认非 UTF-8，且 `-Encoding UTF8` 会带 BOM；用 `[IO.File]::WriteAllText` 写 UTF-8 无 BOM。它是 .NET 调用，路径必须是绝对路径、父目录必须已存在，写法见下方示例 |
@@ -19,18 +19,20 @@
 **Windows PowerShell 5.1 写盘示例**：`[IO.File]::WriteAllText` 是 .NET 静态方法，相对路径按进程工作目录解析，不跟随 PowerShell 的当前目录，`cd` 之后可能写错位置；父目录不存在时直接报错，不会代建。顺序固定为先拼绝对路径、再建父目录、最后写：
 
 ```powershell
-$p = Join-Path $PWD '.hub/protocol.md'                                   # 绝对路径
+$p = Join-Path $PWD '.orch/protocol.md'                                   # 绝对路径
 New-Item -ItemType Directory -Force -Path (Split-Path $p) | Out-Null     # 父目录不存在就建，已存在不报错
 [IO.File]::WriteAllText($p, $content, [Text.UTF8Encoding]::new($false))  # UTF-8 无 BOM
 ```
 
-`$PWD` 只是当前 PowerShell 位置；工作区根目录或用户目录不在当前位置时，把 `$PWD` 换成它们的绝对路径（如 `Join-Path $HOME '.hub/profile.md'`）。
+`$PWD` 只是当前 PowerShell 位置；工作区根目录或用户目录不在当前位置时，把 `$PWD` 换成它们的绝对路径（如 `Join-Path $HOME '.orch/profile.md'`）。
 
 Git 探测命令跨平台一致，均只读：`git rev-parse --is-inside-work-tree`、`--is-bare-repository`、`--git-dir`、`--git-common-dir`、`--verify HEAD`。`git-dir` 与 `git-common-dir` 不同即为 worktree；返回相对路径时按当前目录解析。
 
 ## 2. 宿主识别
 
 按**当前会话实际暴露的工具**判断，不按产品名假设：
+
+Kettu 有 `list_targets`、`list_agents`、`start_session` 时走 [hosts.md](./hosts.md) 的托管委派分支。多宿主在项目协议按宿主各保留一个生效片段，模型字段、回执和接班流程各自独立。工作流库单独登记。
 
 - **托管委派宿主**：有能力清单工具与委派工具（如 T3 Code 的 `orchestrator_capabilities`、`delegate_task`、`t3_thread_*`）。工具可能延迟加载：先搜一次工具名，或看宿主的环境变量标识，搜不到再判定为无。
 - **原生子代理宿主**：只有子代理工具（如 `Agent`、`spawn_agent`、`invoke_subagent`）。
@@ -43,7 +45,7 @@ Git 探测命令跨平台一致，均只读：`git rev-parse --is-inside-work-tr
 | 层级 | 是什么 | 探测（只读） | 实测具备 | 不具备，不得宣称 |
 | --- | --- | --- | --- | --- |
 | **L1** 原生子代理 | 宿主自带子代理工具直接派发 | §2 已判定 | 派发与回收结果；能并行开子代理时即可并行 | 跨进程恢复；后台托管审查 |
-| **L2** 宿主托管委派 | 能力清单 + 委派工具，可指定模型与参数 | 能力清单可调用；读一次委派工具的参数定义 | 派后即返回、按任务号查状态与取消、完成时唤醒（以宿主当前实际表现为准） | 跨进程崩溃恢复：状态只在总控会话与 `.hub/todo.md`，重启后由总控读看板续推 |
+| **L2** 宿主托管委派 | 能力清单 + 委派工具，可指定模型与参数 | 能力清单可调用；读一次委派工具的参数定义 | 派后即返回、按任务号查状态与取消、完成时唤醒（以宿主当前实际表现为准） | 跨进程崩溃恢复：状态只在总控会话与 `.orch/todo.md`，重启后由总控读看板续推 |
 | **L3** 持久化工作流引擎 | 宿主工作流能力 + 用户或项目**自备**的派单引擎 | 下列四项只读探测 | 以引擎实测为准，逐项标注 | 本 Skill 不附带、不安装任何引擎 |
 
 **L3 单独探测**，四项缺一就不写 L3；选定后才读专属参考：
@@ -124,12 +126,17 @@ Git 探测命令跨平台一致，均只读：`git rev-parse --is-inside-work-tr
 **T3 Code 宿主**
 
 - 先列线程：已有唯一活跃的 `✦ 总控台` 则复用核对，不重复创建；多条候选时请用户确认。
-- 新建：用 `t3_thread_launch` 启动标题为 `✦ 总控台` 的顶层线程，绑定项目根工作区（非 worktree），显式传入用户确认的 Hub 模型与强度；再置顶，并确认首轮只读上岗成功。
+- 新建：用 `t3_thread_launch` 启动标题为 `✦ 总控台` 的顶层线程，绑定项目根工作区（非 worktree），显式传入用户确认的 Orchestrator 模型与强度；再置顶，并确认首轮只读上岗成功。
 - 上下文刷新（写入全局底座 §7）：T3 Code 宿主累计约 15~20 轮且在途已落盘后，对自身线程发带「刷新上下文」选项的排队消息，重读底座与项目热文件；其他宿主不使用此行，按其压缩/清空与接班方式另列条件行。用户手动清空会话后发「继续总控」即可接班。
 - 可选增强，仅体检发现缺口且用户同意时做：`t3.json`（根级与 `scripts[]` 均不含 `id`、`autoPull` 字段；清理类脚本不得无条件删除主工作区产物）；项目图标先扫真实 Logo 并肉眼排除框架默认占位图，没有再选通用图标。非代码工作区跳过 Logo 扫描。
+
+**Kettu 宿主**
+
+- 按 [hosts.md](./hosts.md) 接班，选择已有顶层项目会话或用户指定的专属 Bot。只有用户点名创建 Bot 时才调用 `list_bots` 与 `create_bot`，沿用已确认的项目范围与角色，通过 `get_bot` 回读。先核对项目根目录与工作树基线。
+- 新建或更新可复用工作流时，按 workflows 指南校验各分支的汇合、退回和完成路径。只有实际收到审查与集成结果才更新交付状态。
 
 **其他宿主**
 
 - 跳过 `t3.json`、项目工具与线程启动。
-- 交付一段可复制的**上岗启动语**：在新开的专属总控会话里粘贴，要求按序只读加载全局底座与 `.hub/{protocol,memory,todo}.md`，不改文件，简报铁律与看板现状。`map.md` 与 `backlog.md` 按需冷读，不进热启动。
+- 交付一段可复制的**上岗启动语**：在新开的专属总控会话里粘贴，要求按序只读加载全局底座与 `.orch/{protocol,memory,todo}.md`，不改文件，简报铁律与看板现状。`map.md` 与 `backlog.md` 按需冷读，不进热启动。
 - 上下文刷新：会话变长后执行宿主的压缩或清空命令，再发「继续总控」。
