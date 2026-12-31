@@ -5,16 +5,19 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from export_skills import COMMANDS, SKILLS, export
+from export_skills import CHECKER, COMMANDS, SKILLS, V143, export, fingerprint
 
 
 class Exports(unittest.TestCase):
@@ -55,11 +58,12 @@ class Exports(unittest.TestCase):
                     self.assertTrue(dest.is_relative_to(folder) and dest.is_file())
         plugin = export("kettu-desk", self.out)
         meta = json.loads((plugin / "plugin.json").read_bytes())
-        self.assertEqual((meta["name"], meta["version"]), ("kettu-desk", "1.4.3"))
+        self.assertEqual((meta["name"], meta["version"]), ("kettu-desk", "1.5.0"))
         self.assertEqual(meta["extensions"], {"sh.kettu": {"format": 1}})
         source = ROOT / "skills/k-engineering"
         bundled = plugin / "skills/k-engineering"
-        for path in source.rglob("*.md"):
+        for path in (source / "SKILL.md", *(source / "references").glob("*.md"),
+                     *(source / "scripts").glob("*.py")):
             self.assertEqual(
                 (bundled / path.relative_to(source)).read_bytes(), path.read_bytes()
             )
@@ -70,13 +74,13 @@ class Exports(unittest.TestCase):
             original = ROOT / "integrations/kettu/sh.kettu/commands" / command.name
             self.assertEqual(command.read_bytes(), original.read_bytes())
             self.assertIn("{{scope}}", command.read_text(encoding="utf8"))
-        self.assertEqual(len([p for p in plugin.rglob("*") if p.is_file()]), 14)
+        self.assertEqual(len([p for p in plugin.rglob("*") if p.is_file()]), 16)
         self.assertEqual(
             [p.name for p in (plugin / "skills").iterdir()], ["k-engineering"]
         )
 
     def test_closeout_rules(self):
-        # Guard the exported instructions only. No live sessions or tool calls.
+        # Text fallback for hosts without Python. test_decisions exercises the actual policy.
         skill = export("k-engineering", self.out)
         entry = (skill / "SKILL.md").read_text(encoding="utf8")
         self.assertRegex(entry, r"同批.*自动归档.*\(references/controller\.md\)")
@@ -92,7 +96,7 @@ class Exports(unittest.TestCase):
         before, action, after = section.partition("`archive_session`")
         self.assertTrue(action)
         for phrase in (
-            "parent_id",
+            "parent_id` 等于本总控编号",
             "started_by_you=true",
             "host",
             "id",
@@ -110,7 +114,7 @@ class Exports(unittest.TestCase):
             "running_work",
             "waiting_requests",
             "手动接管",
-            "用户确认",
+            "未经用户确认不得归档",
             "归档前立即",
             "get_session",
         ):
@@ -137,7 +141,9 @@ class Exports(unittest.TestCase):
         self.assertIn("get_session", after)
         self.assertIn("archived=true", after)
         self.assertIn("after_turn", after)
-        self.assertIn("重复回调", section)
+        self.assertIn("重复回调或已归档只核结果", section)
+        self.assertIn("`after_turn` 或不明留待下个自然检查点回读", after)
+        self.assertIn("`archived=true` 且结果可追溯", after)
         self.assertIn("禁止为收纳停止或删除会话", section)
         self.assertIn("禁止批量归档", section)
         self.assertIn("自动归档一律禁止使用 `replaces`。", section)
@@ -161,6 +167,186 @@ class Exports(unittest.TestCase):
         with self.assertRaises(ValueError):
             export("kettu-desk", self.out, True)
         self.assertTrue((dest / "extra").exists())
+
+    def test_only_matching_old_layout_migrates(self):
+        for name in ("k-engineering", "kettu-desk"):
+            dest = export(name, self.out)
+            skill = dest if name == "k-engineering" else dest / "skills" / "k-engineering"
+            for rel in CHECKER:
+                (skill / rel).unlink()
+            (skill / "scripts").rmdir()
+            # Synthetic fixture. The release check also replays actual 1.4.3.
+            files = {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+            digest = fingerprint(files)
+            with patch.dict(V143, {name: digest}):
+                target = skill / "SKILL.md"
+                before = target.read_bytes()
+                target.write_bytes(before + b"custom")
+                with self.assertRaises(ValueError):
+                    export(name, self.out, True)
+                self.assertEqual(target.read_bytes(), before + b"custom")
+                self.assertFalse(list(self.out.glob(name + ".backup-*")))
+                target.write_bytes(before)
+                export(name, self.out, True)
+                (backup,) = self.out.glob(name + ".backup-*")
+                old = {p.relative_to(backup): p.read_bytes() for p in backup.rglob("*") if p.is_file()}
+                self.assertEqual(old, files)
+                self.assertTrue((skill / "scripts/decide.py").is_file())
+                self.assertEqual(export(name, self.out, True), dest)
+                self.assertEqual(list(self.out.glob(name + ".backup-*")), [backup])
+
+    def test_changed_while_staging_and_failed_swap(self):
+        dest = export("kettu-desk", self.out)
+        target = dest / "plugin.json"
+        target.write_bytes(b"previous")
+        original = Path.rename
+
+        def changed(path, destination):
+            if path == dest:
+                target.write_bytes(b"edited during staging")
+            return original(path, destination)
+
+        with patch.object(Path, "rename", changed), self.assertRaises(ValueError):
+            export("kettu-desk", self.out, True)
+        self.assertEqual(target.read_bytes(), b"edited during staging")
+
+        def refused(path, destination):
+            if destination == dest and path.name == dest.name:
+                raise OSError("synthetic swap failure")
+            return original(path, destination)
+
+        with patch.object(Path, "rename", refused), self.assertRaises(OSError):
+            export("kettu-desk", self.out, True)
+        self.assertEqual(target.read_bytes(), b"edited during staging")
+        self.assertEqual(list(self.out.iterdir()), [dest])
+
+    def test_cancel_between_backup_and_activation_restores_original(self):
+        dest = export("kettu-desk", self.out)
+        marker = dest / "plugin.json"
+        marker.write_bytes(b"previous")
+        original = Path.rename
+        for phase in ("after_backup", "before_activate"):
+            def cancel(path, destination):
+                if phase == "before_activate" and path.name == dest.name and destination == dest:
+                    raise KeyboardInterrupt()
+                moved = original(path, destination)
+                if phase == "after_backup" and path == dest:
+                    raise KeyboardInterrupt()
+                return moved
+            with patch.object(Path, "rename", cancel), self.assertRaises(KeyboardInterrupt):
+                export("kettu-desk", self.out, True)
+            self.assertEqual(marker.read_bytes(), b"previous")
+            self.assertEqual(list(self.out.iterdir()), [dest])
+
+    def test_source_switch_cannot_mix_versions(self):
+        # Only edit a disposable clone of the source. Keep the installed copy untouched.
+        repo = self.work / "repo"
+        relative = Path("skills/k-engineering")
+        folder = repo / relative
+        shutil.copytree(ROOT / relative, folder)
+        entry, helper = folder / "SKILL.md", folder / "scripts/decide.py"
+        for path in (entry, helper):
+            path.chmod(0o600)
+        with patch.dict(export.__globals__, ROOT=repo):
+            dest = export("k-engineering", self.out)
+            original = Path.read_bytes
+            old = {p: p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+            version_a = original(entry)
+            entry.write_bytes(version_a + b"\nA\n")
+
+            def switch(src):
+                body = original(src)
+                if src == entry and body == version_a + b"\nA\n":
+                    entry.write_bytes(version_a + b"\nB\n")
+                    helper.write_bytes(original(helper) + b"\n# version B\n")
+                return body
+
+            with patch.object(Path, "read_bytes", switch), self.assertRaises(ValueError):
+                export("k-engineering", self.out, True)
+            self.assertEqual({p: p.read_bytes() for p in dest.rglob("*") if p.is_file()}, old)
+            self.assertEqual(list(self.out.iterdir()), [dest])
+
+    def test_interrupted_after_swap_reports_new_state(self):
+        dest = export("kettu-desk", self.out)
+        old = dest / "plugin.json"
+        final = old.read_bytes()
+        old.write_bytes(b"previous")
+        original = Path.rename
+
+        def cancel(path, destination):
+            moved = original(path, destination)
+            if path.name == dest.name and destination == dest:
+                raise KeyboardInterrupt()
+            return moved
+
+        messages = StringIO()
+        with redirect_stderr(messages), patch.object(Path, "rename", cancel), self.assertRaises(KeyboardInterrupt):
+            export("kettu-desk", self.out, True)
+        (backup,) = self.out.glob("kettu-desk.backup-*")
+        self.assertIn("new bundle in place", messages.getvalue())
+        self.assertIn(str(backup), messages.getvalue())
+        self.assertEqual(old.read_bytes(), final)
+        self.assertEqual((backup / "plugin.json").read_bytes(), b"previous")
+
+    def test_source_changes_during_final_move_are_not_reported_as_success(self):
+        repo = self.work / "repo"
+        folder = repo / "skills/k-engineering"
+        shutil.copytree(ROOT / "skills/k-engineering", folder)
+        entry = folder / "SKILL.md"
+        with patch.dict(export.__globals__, ROOT=repo):
+            dest = export("k-engineering", self.out)
+            before = entry.read_bytes()
+            entry.chmod(0o600)
+            entry.write_bytes(before + b"\nversion-A\n")
+            rename = Path.rename
+
+            def edit_at_activation(path, destination):
+                if destination == dest and path.name == dest.name:
+                    entry.write_bytes(before + b"\nversion-B\n")
+                return rename(path, destination)
+
+            log = StringIO()
+            with (patch.object(Path, "rename", edit_at_activation), redirect_stderr(log),
+                  self.assertRaises(ValueError)):
+                export("k-engineering", self.out, True)
+            (backup,) = self.out.glob("k-engineering.backup-*")
+            self.assertIn(str(backup), log.getvalue())
+            self.assertEqual((backup / "SKILL.md").read_bytes(), before)
+            self.assertEqual((dest / "SKILL.md").read_bytes(), before + b"\nversion-A\n")
+
+    @unittest.skipUnless(os.name == "posix", "tests a catchable POSIX termination")
+    def test_termination_between_moves_restores_export(self):
+        dest = export("kettu-desk", self.out)
+        marker = dest / "plugin.json"
+        marker.write_bytes(b"previous")
+        # Confine the signal to a fresh child, never the test runner or a user process.
+        body = """
+import runpy, signal, sys
+from pathlib import Path
+from unittest.mock import patch
+export = runpy.run_path(sys.argv[1])["export"]
+parent = Path(sys.argv[2])
+target = parent / "kettu-desk"
+rename = Path.rename
+def interrupted(src, dst):
+    result = rename(src, dst)
+    if src == target:
+        signal.raise_signal(signal.SIGTERM)
+    return result
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+with patch.object(Path, "rename", interrupted):
+    try:
+        export("kettu-desk", parent, True)
+    finally:
+        if signal.getsignal(signal.SIGTERM) != signal.SIG_DFL:
+            raise RuntimeError("signal handler leaked")
+"""
+        proc = subprocess.run([sys.executable, "-IB", "-c", body,
+                               str(ROOT / "tools/export_skills.py"), str(self.out)],
+                              cwd=self.work, timeout=15, capture_output=True)
+        self.assertEqual(proc.returncode, 128 + signal.SIGTERM, proc.stderr)
+        self.assertEqual(marker.read_bytes(), b"previous")
+        self.assertEqual(list(self.out.iterdir()), [dest])
 
     def test_board(self):
         script = export("ke-board", self.out) / "scripts/board.py"
