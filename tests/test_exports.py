@@ -55,8 +55,14 @@ class Exports(unittest.TestCase):
                     self.assertTrue(dest.is_relative_to(folder) and dest.is_file())
         plugin = export("kettu-desk", self.out)
         meta = json.loads((plugin / "plugin.json").read_bytes())
-        self.assertEqual((meta["name"], meta["version"]), ("kettu-desk", "1.4.0"))
+        self.assertEqual((meta["name"], meta["version"]), ("kettu-desk", "1.4.1"))
         self.assertEqual(meta["extensions"], {"sh.kettu": {"format": 1}})
+        source = ROOT / "skills/k-engineering"
+        bundled = plugin / "skills/k-engineering"
+        for path in source.rglob("*.md"):
+            self.assertEqual(
+                (bundled / path.relative_to(source)).read_bytes(), path.read_bytes()
+            )
         commands = list((plugin / "sh.kettu/commands").glob("*.md"))
         self.assertEqual({p.stem for p in commands}, {"k-" + name for name in COMMANDS})
         self.assertEqual(len(commands), 8)
