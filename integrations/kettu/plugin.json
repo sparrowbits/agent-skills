@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "kettu-desk",
+  "displayName": "交付助手 · 编程协作与八条命令",
+  "description": "编程任务按需加载 k-engineering。支持项目接入、开发、防复发改进，以及原有汇总、交接、复审、界面验收与汇报。无后台脚本。",
+  "version": "1.4.0",
+  "extensions": {
+    "sh.kettu": {
+      "format": 1
+    }
+  }
+}
