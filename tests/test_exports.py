@@ -55,7 +55,7 @@ class Exports(unittest.TestCase):
                     self.assertTrue(dest.is_relative_to(folder) and dest.is_file())
         plugin = export("kettu-desk", self.out)
         meta = json.loads((plugin / "plugin.json").read_bytes())
-        self.assertEqual((meta["name"], meta["version"]), ("kettu-desk", "1.4.1"))
+        self.assertEqual((meta["name"], meta["version"]), ("kettu-desk", "1.4.2"))
         self.assertEqual(meta["extensions"], {"sh.kettu": {"format": 1}})
         source = ROOT / "skills/k-engineering"
         bundled = plugin / "skills/k-engineering"
@@ -67,11 +67,60 @@ class Exports(unittest.TestCase):
         self.assertEqual({p.stem for p in commands}, {"k-" + name for name in COMMANDS})
         self.assertEqual(len(commands), 8)
         for command in commands:
+            original = ROOT / "integrations/kettu/sh.kettu/commands" / command.name
+            self.assertEqual(command.read_bytes(), original.read_bytes())
             self.assertIn("{{scope}}", command.read_text(encoding="utf8"))
         self.assertEqual(len([p for p in plugin.rglob("*") if p.is_file()]), 14)
         self.assertEqual(
             [p.name for p in (plugin / "skills").iterdir()], ["k-engineering"]
         )
+
+    def test_closeout_rules(self):
+        # Guard the exported instructions only. No live sessions or tool calls.
+        skill = export("k-engineering", self.out)
+        entry = (skill / "SKILL.md").read_text(encoding="utf8")
+        self.assertRegex(entry, r"同批.*自动归档.*\(references/controller\.md\)")
+        for phrase in (
+            "已获准派单且用户允许归档普通子会话",
+            "下一批派发前",
+            "本轮结束前",
+            "只读命令或仅加载技能不产生授权",
+        ):
+            self.assertIn(phrase, entry)
+        doc = (skill / "references/controller.md").read_text(encoding="utf8")
+        section = doc.split("## 普通子会话自动归档", 1)[1].split("\n## ", 1)[0]
+        before, action, after = section.partition("`archive_session`")
+        self.assertTrue(action)
+        for phrase in (
+            "parent_id",
+            "started_by_you=true",
+            "host",
+            "id",
+            "agent",
+            "read_session_history",
+            "next_reply_offset",
+            "工作流和机器人",
+            "证据索引",
+            "整改",
+            "archived=false",
+            "pinned=false",
+            "缺失字段",
+            "遗留写权",
+            "running_work",
+            "waiting_requests",
+            "手动接管",
+            "用户确认",
+            "归档前立即",
+            "get_session",
+        ):
+            self.assertIn(phrase, before)
+        self.assertIn("get_session", after)
+        self.assertIn("archived=true", after)
+        self.assertIn("after_turn", after)
+        self.assertIn("重复回调", section)
+        self.assertIn("禁止为收纳停止或删除会话", section)
+        self.assertIn("禁止批量归档", section)
+        self.assertIn("自动归档一律禁止使用 `replaces`。", section)
 
     def test_update(self):
         dest = export("kettu-desk", self.out)
