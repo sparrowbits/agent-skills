@@ -12,8 +12,13 @@ SKILLS = {
         "references/" + name + ".md"
         for name in ("controller", "projects", "init", "evidence")
     ],
-    "ke-board": ["scripts/board.py"],
-    "ke-shadow": ["scripts/shadow.py", "scripts/sandbox.py", "scripts/isolation.cjs"],
+    "ke-board": ["scripts/board.py", "scripts/trial.py"],
+    "ke-shadow": [
+        "scripts/shadow.py",
+        "scripts/sandbox.py",
+        "scripts/isolation.cjs",
+        "scripts/observer.py",
+    ],
 }
 COMMANDS = ("dev", "focus", "handoff", "improve", "init", "report", "verify", "visual")
 
@@ -58,21 +63,30 @@ def export(name, parent, update=False):
     if dest.exists():
         if not update:
             raise FileExistsError(dest)
-        directories = {folder for item in files for folder in item.parents}
+        # Only the two known previous standalone layouts may omit a file.
+        existing = set(files)
+        added = {"ke-board": "scripts/trial.py", "ke-shadow": "scripts/observer.py"}
+        if name in added:
+            extra = dest / added[name]
+            if not extra.exists() and not extra.is_symlink():
+                existing.remove(Path(added[name]))
+        directories = {folder for item in existing for folder in item.parents}
         for folder in sorted(directories, key=lambda path: len(path.parts)):
             current = dest / folder
             if linked(current) or not current.is_dir():
                 raise ValueError("invalid output directory")
             expected = {
                 item.name
-                for item in directories | set(files)
+                for item in directories | existing
                 if item != folder and item.parent == folder
             }
             if {child.name for child in current.iterdir()} != expected:
                 raise ValueError("unexpected contents, export to a fresh directory")
-        if any(linked(dest / item) or not (dest / item).is_file() for item in files):
+        if any(linked(dest / item) or not (dest / item).is_file() for item in existing):
             raise ValueError("invalid output file")
-        if all((dest / path).read_bytes() == body for path, body in data.items()):
+        if existing == set(files) and all(
+            (dest / path).read_bytes() == body for path, body in data.items()
+        ):
             return dest
     parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=parent) as tmp:

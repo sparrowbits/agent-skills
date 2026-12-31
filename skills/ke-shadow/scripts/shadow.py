@@ -9,13 +9,9 @@ import sys
 from pathlib import Path
 
 
-def snapshot(name):
+def snapshot(name, suffixes=(".js", ".mjs", ".cjs")):
     path = Path(name)
-    if (
-        path.is_absolute()
-        or ".." in path.parts
-        or path.suffix not in (".js", ".mjs", ".cjs")
-    ):
+    if path.is_absolute() or ".." in path.parts or path.suffix not in suffixes:
         raise ValueError("unsupported path")
     if path.resolve(strict=True) != Path.cwd() / path or not stat.S_ISREG(
         path.stat().st_mode
@@ -31,7 +27,9 @@ def snapshot(name):
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--enable", action="store_true")
-    parser.add_argument("--probe", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--probe", action="store_true")
+    mode.add_argument("--compare", nargs=2, metavar=("PLAN", "OBSERVATIONS"))
     parser.add_argument("files", nargs="*")
     args = parser.parse_args()
     if not args.enable:
@@ -39,9 +37,12 @@ def main():
     if platform.system() != "Darwin":
         return "skipped: requires macOS sandbox-exec"
     if not (
-        args.probe and not args.files or not args.probe and 1 <= len(args.files) <= 8
+        (args.probe or args.compare)
+        and not args.files
+        or not (args.probe or args.compare)
+        and 1 <= len(args.files) <= 8
     ):
-        raise ValueError("expected probe or 1-8 files")
+        raise ValueError("expected probe, compare or 1-8 files")
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import sandbox
 
@@ -49,6 +50,11 @@ def main():
     sandbox.probe(node)
     if args.probe:
         return "isolation verified"
+    if args.compare:
+        import observer
+
+        plan, actual = [snapshot(name, (".json",))[1] for name in args.compare]
+        return observer.audit(plan, actual)
     inputs = [snapshot(name) for name in args.files]
     results = []
     for suffix, data in inputs:
