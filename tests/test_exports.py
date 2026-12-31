@@ -55,7 +55,7 @@ class Exports(unittest.TestCase):
                     self.assertTrue(dest.is_relative_to(folder) and dest.is_file())
         plugin = export("kettu-desk", self.out)
         meta = json.loads((plugin / "plugin.json").read_bytes())
-        self.assertEqual((meta["name"], meta["version"]), ("kettu-desk", "1.4.2"))
+        self.assertEqual((meta["name"], meta["version"]), ("kettu-desk", "1.4.3"))
         self.assertEqual(meta["extensions"], {"sh.kettu": {"format": 1}})
         source = ROOT / "skills/k-engineering"
         bundled = plugin / "skills/k-engineering"
@@ -104,8 +104,9 @@ class Exports(unittest.TestCase):
             "整改",
             "archived=false",
             "pinned=false",
-            "缺失字段",
+            "必核信息缺失",
             "遗留写权",
+            "待审批",
             "running_work",
             "waiting_requests",
             "手动接管",
@@ -114,6 +115,25 @@ class Exports(unittest.TestCase):
             "get_session",
         ):
             self.assertIn(phrase, before)
+        self.assertIn("运行中跳过", entry)
+        self.assertNotIn("不因后续空闲自动放行", before)
+        self.assertNotIn("缺失字段不能当作否定值", before)
+        self.assertNotIn("核实 `running_work` 为空、`waiting_requests` 为零", before)
+        self.assertIn("省略不能推定为空", before)
+        self.assertIn("本次终态通知、完整结果、最新轮次、工具和交接记录", before)
+        for condition, outcome in (
+            ("正常运行后收到终态回报", "不算异动"),
+            ("`pinned` 省略", "保留"),
+            ("`permission` 省略", "有效 `mode` 及实际沙箱边界核实权限"),
+            ("`running_work` 非空", "任一项即保留"),
+            ("`waiting_requests` 大于零", "任一项即保留"),
+            ("可选提示省略一项或两项", "证据齐全且全部条件满足时才可逐项归档"),
+            ("佐证不足", "一律保留"),
+        ):
+            with self.subTest(condition=condition):
+                self.assertRegex(
+                    before, re.escape(condition) + r"[^。]*" + re.escape(outcome)
+                )
         self.assertIn("get_session", after)
         self.assertIn("archived=true", after)
         self.assertIn("after_turn", after)
